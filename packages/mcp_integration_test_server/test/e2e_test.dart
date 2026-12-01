@@ -16,7 +16,11 @@ import 'package:test/test.dart';
 void main() {
   late Process process;
   late ServerConnection server;
+  late Directory temp;
   final stderrLines = <String>[];
+
+  /// Typed with enterEnv; must never reach the evidence report.
+  const secret = 'sup3r-s3cret';
 
   /// Calls [tool] and returns its decoded JSON result; fails on a tool error.
   Future<Object?> call(
@@ -43,10 +47,14 @@ void main() {
       : response;
 
   setUpAll(() async {
-    process = await Process.start(Platform.resolvedExecutable, [
-      'run',
-      'bin/mcp_integration_test_server.dart',
-    ]);
+    temp = await Directory.systemTemp.createTemp('mcp_it_e2e_');
+    final envFile = File('${temp.path}/test.env');
+    await envFile.writeAsString('E2E_SECRET=$secret\n');
+    process = await Process.start(
+      Platform.resolvedExecutable,
+      ['run', 'bin/mcp_integration_test_server.dart'],
+      environment: {'MCP_IT_ENV_FILE': envFile.path},
+    );
     process.stderr
         .transform(utf8.decoder)
         .transform(const LineSplitter())
@@ -69,6 +77,7 @@ void main() {
     await server.shutdown();
     process.kill();
     await process.exitCode;
+    await temp.delete(recursive: true);
   });
 
   test('a full session on the example app', () async {
@@ -89,7 +98,21 @@ void main() {
       containsAll(['login', 'errors-demo']),
     );
 
-    expect(await call('recording_start'), containsPair('recording', true));
+    final evidenceDir = '${temp.path}/evidence';
+    expect(
+      await call('recording_start', {'evidenceDir': evidenceDir}),
+      allOf(
+        containsPair('recording', true),
+        containsPair('evidenceDir', evidenceDir),
+      ),
+    );
+    expect(
+      await call('enterEnv', {
+        'finder': {'key': 'username'},
+        'name': 'E2E_SECRET',
+      }),
+      containsPair('chars', secret.length),
+    );
     await call('enterText', {
       'finder': {'key': 'username'},
       'text': 'eduardo',
@@ -128,15 +151,32 @@ void main() {
 
     expect(
       await call('recording_stop'),
-      containsPair('tools', [
-        'enterText',
-        'tap',
-        'expect',
-        'expect',
-        'app_restart',
-      ]),
+      allOf(
+        containsPair('tools', [
+          'enterEnv',
+          'enterText',
+          'tap',
+          'expect',
+          'expect',
+          'app_restart',
+        ]),
+        containsPair('evidenceDir', evidenceDir),
+        containsPair('screenshots', 6),
+      ),
       reason: 'queries (snapshot, getText, test_results) are not recorded',
     );
+    final shots = [
+      for (final entity in Directory(evidenceDir).listSync())
+        entity.uri.pathSegments.last,
+    ]..sort();
+    expect(shots, [
+      '001_enterEnv.png',
+      '002_enterText.png',
+      '003_tap.png',
+      '004_expect.png',
+      '005_expect.png',
+      '006_app_restart.png',
+    ], reason: 'one numbered screenshot per step, no gaps');
 
     await call('tap', {
       'finder': {'key': 'errors-demo'},
@@ -163,6 +203,66 @@ void main() {
       allOf(containsPair('passed', 1), containsPair('failed', 1)),
     );
 
+    // The evidence folder gets a report per format, after app_stop too.
+    final markdown =
+        await call('session_report', {'title': 'E2E session'}) as Map;
+    expect(
+      markdown,
+      allOf(
+        containsPair('path', '$evidenceDir/report.md'),
+        containsPair('steps', 6),
+        containsPair('screenshots', 6),
+        containsPair('passed', 1),
+        containsPair('failed', 1),
+      ),
+    );
+    final md = await File('$evidenceDir/report.md').readAsString();
+    expect(
+      md,
+      allOf([
+        startsWith('# E2E session'),
+        contains('**❌ FAILED**'),
+        contains(
+          '| 001 | enterEnv | key: "username", name: "E2E_SECRET" | ✅ |',
+        ),
+        contains('| 003 | tap | key: "login" | ✅ |'),
+        contains('| 005 | expect | text: "Login" | ❌ |'),
+        contains('| 006 | app_restart |  | ✅ |'),
+        contains('![001](001_enterEnv.png)'),
+        contains('![006](006_app_restart.png)'),
+        contains('## Failures'),
+      ]),
+    );
+    expect(md, isNot(contains(secret)));
+
+    await call('session_report', {'title': 'E2E session', 'format': 'html'});
+    final html = await File('$evidenceDir/report.html').readAsString();
+    expect(
+      html,
+      allOf([
+        contains('<img src="001_enterEnv.png"'),
+        contains('<img src="006_app_restart.png"'),
+        contains('❌ FAILED'),
+      ]),
+    );
+    expect(html, isNot(contains(secret)));
+
+    await call('session_report', {'title': 'E2E session', 'format': 'pdf'});
+    final pdf = await File('$evidenceDir/report.pdf').readAsBytes();
+    expect(latin1.decode(pdf.take(5).toList()), '%PDF-');
+    // Re-encoded into the PDF, so compare pages and images, not byte sizes.
+    final pdfText = latin1.decode(pdf);
+    expect(
+      RegExp(r'/Type\s*/Page(?!s)').allMatches(pdfText).length,
+      greaterThanOrEqualTo(1 + shots.length),
+      reason: 'the summary plus one page per screenshot',
+    );
+    expect(
+      RegExp(r'/Subtype\s*/Image').allMatches(pdfText).length,
+      greaterThanOrEqualTo(shots.length),
+      reason: 'screenshots embedded',
+    );
+
     // The recording becomes a plain integration test that passes without MCP.
     final export =
         await call('export_test', {
@@ -175,6 +275,7 @@ void main() {
     final path = export['path'] as String;
     addTearDown(() => File(path).delete());
     expect(export, containsPair('skippedExpectations', 1));
+    expect(await File(path).readAsString(), isNot(contains(secret)));
     final source = await File(path).readAsString();
     expect(
       source,
