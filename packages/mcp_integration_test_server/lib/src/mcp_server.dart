@@ -8,7 +8,9 @@ import 'package:dart_mcp/stdio.dart';
 import 'package:mcp_integration_test_protocol/mcp_integration_test_protocol.dart';
 import 'app_client.dart';
 import 'app_launcher.dart';
+import 'evidence_session.dart';
 import 'session_recorder.dart';
+import 'session_report.dart';
 import 'test_exporter.dart';
 
 const _json = JsonEncoder.withIndent('  ');
@@ -107,6 +109,17 @@ final class IntegrationTestMcpServer extends MCPServer with ToolsSupport {
   final _envFile = Platform.environment['MCP_IT_ENV_FILE'];
   final _launcher = AppLauncher();
   final _recorder = SessionRecorder();
+  final _evidence = EvidenceSession();
+
+  /// Failed `expect` message of a result (the call itself did not fail).
+  final _expectFailure = Expando<String>();
+
+  /// Screenshot a result already saved (`screenshot` tool), for the evidence.
+  final _savedShot = Expando<String>();
+
+  /// Expectation totals and app errors from the last `app_stop`, for a
+  /// `session_report` written after the app is gone.
+  Map<String, Object?>? _lastExpectations;
   String? _lastProjectDir;
   String? _lastDevice;
   late AppClient _client;
@@ -190,6 +203,7 @@ final class IntegrationTestMcpServer extends MCPServer with ToolsSupport {
         final port = (args['port'] as num?)?.toInt() ?? _defaultPort;
         final client = _client = AppClient('http://$host:$port');
         _carried = (passed: 0, failures: <String>[]);
+        _lastExpectations = null;
         return await client.health()
             ? _text({'connected': true, 'url': client.baseUrl})
             : _fail('Nothing answering at ${client.baseUrl}');
@@ -272,7 +286,9 @@ final class IntegrationTestMcpServer extends MCPServer with ToolsSupport {
     _tool(
       'screenshot',
       'PNG screenshot of the app (debug/profile builds). Returns the image; '
-          'with `path` it is also saved to that file (evidence).',
+          'with `path` it is also saved to that file (evidence). During a '
+          'recording_start { evidenceDir } session it is saved there as '
+          'NNN_screenshot.png when no path is given.',
       {
         'maxWidth': Schema.num(description: 'Max width in px (default 800)'),
         'path': Schema.string(
@@ -280,20 +296,26 @@ final class IntegrationTestMcpServer extends MCPServer with ToolsSupport {
         ),
       },
       (args) async {
-        final path = args.remove('path') as String?;
+        final requested = args.remove('path') as String?;
         final result = await _screenshot(_client, args);
         final data = result['pngBase64'] as String;
-        if (path != null && path.isNotEmpty) {
+        final path = requested != null && requested.isNotEmpty
+            ? requested
+            : _evidence.isActive
+            ? '${_evidence.dir}/${_evidence.nextShotName('screenshot')}'
+            : null;
+        if (path != null) {
           await _saveScreenshot(path, data);
         }
-        return CallToolResult(
+        final response = CallToolResult(
           content: [
             ImageContent(data: data, mimeType: 'image/png'),
-            if (path != null && path.isNotEmpty)
-              TextContent(text: 'saved $path'),
+            if (path != null) TextContent(text: 'saved $path'),
             TextContent(text: '${result['width']}x${result['height']}'),
           ],
         );
+        _savedShot[_key(response)] = path;
+        return response;
       },
     );
 
@@ -471,23 +493,43 @@ final class IntegrationTestMcpServer extends MCPServer with ToolsSupport {
       'recording_start',
       'Start recording the session: from now on successful actions, waits, '
           'expectations and app_restart are kept so export_test can turn them '
-          'into a regular integration_test file. Clears any previous recording.',
-      {},
-      (_) {
-        _recorder.start();
-        return _text({'recording': true});
+          'into a regular integration_test file. Clears any previous recording. '
+          'With evidenceDir, every action, wait, expectation and screenshot '
+          '(failed ones too) is also logged with a numbered screenshot '
+          '(001_tap.png, 002_enterText.png...) in that folder, for session_report.',
+      {
+        'evidenceDir': Schema.string(
+          description:
+              'Folder for the numbered screenshots and the report: absolute, '
+              'or relative to the app_launch projectDir (e.g. "evidence/login_flow")',
+        ),
+        'overwrite': Schema.bool(
+          description:
+              'Delete the previous NNN_*.png and report.* files in evidenceDir '
+              '(default false: fail when there are any)',
+        ),
       },
+      _startRecording,
     );
     _tool(
       'recording_stop',
-      'Stop recording. The recorded steps are kept for export_test.',
+      'Stop recording. The recorded steps are kept for export_test and '
+          'session_report.',
       {},
       (_) {
+        final evidence = _evidence.isActive;
         _recorder.stop();
+        _evidence.stop();
         return _text({
           'recording': false,
           'steps': _recorder.steps.length,
           'tools': [for (final step in _recorder.steps) step.tool],
+          if (evidence) ...{
+            'evidenceDir': _evidence.dir,
+            'screenshots': _evidence.steps
+                .where((step) => step.screenshot != null)
+                .length,
+          },
         });
       },
     );
@@ -528,6 +570,161 @@ final class IntegrationTestMcpServer extends MCPServer with ToolsSupport {
       _exportTest,
       required: const ['name'],
     );
+    _tool(
+      'session_report',
+      'Write the evidence report of the recording_start { evidenceDir } '
+          'session to <evidenceDir>/report.<format>: steps with status, '
+          'expectation results, failures, app errors and the numbered '
+          'screenshots (relative links; embedded in the PDF). enterEnv shows '
+          'only the variable name. Works after recording_stop and app_stop; '
+          'call it once per format.',
+      {
+        'title': Schema.string(
+          description: 'Report title (default: the evidence folder name)',
+        ),
+        'format': UntitledSingleSelectEnumSchema(
+          values: [for (final format in ReportFormat.values) format.name],
+          description:
+              '"md" (default, Markdown), "html" (single self-contained '
+              'page) or "pdf" (screenshots embedded)',
+        ),
+      },
+      _sessionReport,
+    );
+  }
+
+  Future<CallToolResult> _startRecording(Map<String, Object?> args) async {
+    String? evidenceDir;
+    if (args['evidenceDir'] case final String requested
+        when requested.isNotEmpty) {
+      final projectDir = _lastProjectDir;
+      if (!File(requested).isAbsolute && projectDir == null) {
+        return _fail(
+          'evidenceDir "$requested" is relative and no app was started with '
+          'app_launch. Pass an absolute path.',
+        );
+      }
+      final folder = Directory(
+        File(requested).isAbsolute ? requested : '$projectDir/$requested',
+      );
+      final previous = await _previousEvidence(folder);
+      if (previous.isNotEmpty) {
+        if (args['overwrite'] != true) {
+          return _fail(
+            '${folder.path} already has evidence (${previous.length} '
+            'screenshot/report files). Pass overwrite: true or use another folder.',
+          );
+        }
+        for (final file in previous) {
+          await file.delete();
+        }
+      }
+      await folder.create(recursive: true);
+      evidenceDir = folder.path;
+    }
+    _recorder.start();
+    if (evidenceDir != null) {
+      _evidence.start(evidenceDir);
+    } else {
+      _evidence.stop();
+    }
+    return _text({'recording': true, 'evidenceDir': ?evidenceDir});
+  }
+
+  /// Screenshots (`NNN_*.png`) and reports of a previous session in [folder].
+  Future<List<File>> _previousEvidence(Directory folder) async {
+    if (!await folder.exists()) {
+      return const [];
+    }
+    final evidence = RegExp(r'^(\d{3}_.+\.png|report\.(md|html|pdf))$');
+    return [
+      await for (final entity in folder.list())
+        if (entity is File && evidence.hasMatch(_baseName(entity.path))) entity,
+    ];
+  }
+
+  Future<CallToolResult> _sessionReport(Map<String, Object?> args) async {
+    final dir = _evidence.dir;
+    if (dir == null) {
+      return _fail(
+        'No evidence session. Call recording_start with evidenceDir, drive '
+        'the app, then session_report.',
+      );
+    }
+    final format = ReportFormat.values.byName(
+      args['format'] as String? ?? ReportFormat.md.name,
+    );
+    final expectations = await _currentExpectations();
+    final report = buildSessionReport(
+      _evidence.steps,
+      ReportSummary(
+        title: args['title'] as String? ?? _baseName(dir),
+        startedAt: _evidence.startedAt,
+        finishedAt: _evidence.finishedAt ?? DateTime.now(),
+        device: _lastDevice,
+        passed: (expectations?['passed'] as num?)?.toInt() ?? 0,
+        failed: (expectations?['failed'] as num?)?.toInt() ?? 0,
+        failures: [
+          for (final failure in expectations?['failures'] as List? ?? const [])
+            '$failure',
+        ],
+        appErrors: [
+          for (final error in expectations?['appErrors'] as List? ?? const [])
+            if (error case final Map<String, Object?> json)
+              ReportAppError.fromJson(json),
+        ],
+      ),
+    );
+
+    final file = File('$dir/${format.fileName}');
+    await file.parent.create(recursive: true);
+    switch (format) {
+      case ReportFormat.md:
+        await file.writeAsString(renderMarkdown(report));
+      case ReportFormat.html:
+        await file.writeAsString(renderHtml(report));
+      case ReportFormat.pdf:
+        // The pdf package prints font warnings; stdout is the MCP channel.
+        final bytes = await runZoned(
+          () => renderPdf(
+            report,
+            readShot: (shot) =>
+                File(File(shot).isAbsolute ? shot : '$dir/$shot').readAsBytes(),
+          ),
+          zoneSpecification: ZoneSpecification(
+            print: (_, _, _, line) => stderr.writeln(line),
+          ),
+        );
+        await file.writeAsBytes(bytes);
+    }
+    return _text({
+      'path': file.path,
+      'format': format.name,
+      'steps': report.rows.length,
+      'screenshots': report.shots.length,
+      'passed': report.passed,
+      'failed': report.failed,
+      if (expectations == null)
+        'note':
+            'Expectation results unavailable: the app is not answering and '
+            'app_stop did not report them.',
+    });
+  }
+
+  /// Expectation totals, failures and app errors from the running app, or
+  /// the ones the last app_stop reported.
+  Future<Map<String, Object?>?> _currentExpectations() async {
+    try {
+      final body = await _client.call(
+        CommandMethod.results,
+        const {},
+        _shutdownTimeout,
+      );
+      return _withCarried(body['result'] as Map<String, Object?>);
+    } catch (_) {
+      // The app is gone after app_stop: use what it reported then.
+      return _lastExpectations;
+    }
   }
 
   Future<CallToolResult> _exportTest(Map<String, Object?> args) async {
@@ -627,14 +824,25 @@ final class IntegrationTestMcpServer extends MCPServer with ToolsSupport {
         final path = args.remove('shot') as String?;
         final withImage = args.remove('shotImage') == true;
         final app = _client;
+        final evidence = _evidence.isActive && evidenceTools.contains(name);
+        // Copied before run: enterEnv removes `name` from its arguments.
+        final evidenceArgs = evidence ? {...args} : const <String, Object?>{};
         CallToolResult result;
         try {
           result = await run(args);
         } catch (error) {
           result = _fail(error);
         }
+        String? shot;
         if (path != null && path.isNotEmpty) {
-          result.content.addAll(await _captureShot(app, path, withImage));
+          final (:content, :saved) = await _captureShot(app, path, withImage);
+          result.content.addAll(content);
+          if (saved) {
+            shot = path;
+          }
+        }
+        if (evidence) {
+          await _recordEvidence(name, evidenceArgs, result, app, shot);
         }
         return result;
       },
@@ -674,14 +882,13 @@ final class IntegrationTestMcpServer extends MCPServer with ToolsSupport {
       (args) async {
         final body = await _client.call(method, args, timeout);
         final result = body['result'];
-        _recorder.record(
-          method.name,
-          args,
-          failure: result is Map && result['ok'] == false
-              ? '${result['message']}'
-              : null,
-        );
-        return _textWithAppErrors(body, map: map);
+        final failure = result is Map && result['ok'] == false
+            ? '${result['message']}'
+            : null;
+        _recorder.record(method.name, args, failure: failure);
+        final response = _textWithAppErrors(body, map: map);
+        _expectFailure[_key(response)] = failure;
+        return response;
       },
       required:
           required ??
@@ -723,6 +930,7 @@ final class IntegrationTestMcpServer extends MCPServer with ToolsSupport {
       'http://127.0.0.1:${_launcher.port}',
     );
     _carried = (passed: 0, failures: <String>[]);
+    _lastExpectations = null;
 
     final clock = Stopwatch()..start();
     while (clock.elapsed < Duration(seconds: timeoutSec)) {
@@ -763,12 +971,14 @@ final class IntegrationTestMcpServer extends MCPServer with ToolsSupport {
     AppClient client, {
     bool ignoreErrors = false,
   }) async {
-    Object? expectations;
+    Map<String, Object?>? expectations;
     try {
       final body = await client.call(CommandMethod.shutdown, {
         'ignoreErrors': ignoreErrors,
       }, _shutdownTimeout);
-      expectations = _withCarried(body['result'] as Map<String, Object?>);
+      expectations = _lastExpectations = _withCarried(
+        body['result'] as Map<String, Object?>,
+      );
     } catch (_) {
       // The app may already have exited.
     }
@@ -849,22 +1059,73 @@ final class IntegrationTestMcpServer extends MCPServer with ToolsSupport {
     return body['result'] as Map<String, Object?>;
   }
 
-  Future<List<Content>> _captureShot(
+  Future<({List<Content> content, bool saved})> _captureShot(
     AppClient client,
     String path,
     bool withImage,
   ) async {
     try {
-      final result = await _screenshot(client, {'maxWidth': _shotWidth});
-      final data = result['pngBase64'] as String;
-      await _saveScreenshot(path, data);
-      return [
-        if (withImage) ImageContent(data: data, mimeType: 'image/png'),
-        TextContent(text: 'shot saved $path'),
-      ];
+      final data = await _shotTo(client, path);
+      return (
+        content: <Content>[
+          if (withImage) ImageContent(data: data, mimeType: 'image/png'),
+          TextContent(text: 'shot saved $path'),
+        ],
+        saved: true,
+      );
     } catch (error) {
-      return [TextContent(text: 'shot failed: $error')];
+      return (
+        content: <Content>[TextContent(text: 'shot failed: $error')],
+        saved: false,
+      );
     }
+  }
+
+  /// Saves a `shot`-sized screenshot to [path]; returns its base64 PNG.
+  Future<String> _shotTo(AppClient client, String path) async {
+    final result = await _screenshot(client, {'maxWidth': _shotWidth});
+    final data = result['pngBase64'] as String;
+    await _saveScreenshot(path, data);
+    return data;
+  }
+
+  /// Logs [tool] in the evidence session with its screenshot: the one it
+  /// already saved (`screenshot`, `shot`) or a new numbered one.
+  Future<void> _recordEvidence(
+    String tool,
+    Map<String, Object?> args,
+    CallToolResult result,
+    AppClient app,
+    String? shot,
+  ) async {
+    final dir = _evidence.dir;
+    if (dir == null) {
+      return;
+    }
+    var screenshot = _savedShot[_key(result)] ?? shot;
+    if (screenshot == null && tool != 'screenshot') {
+      final name = _evidence.nextShotName(tool);
+      try {
+        await _shotTo(app, '$dir/$name');
+        screenshot = name;
+      } catch (error) {
+        result.content.add(TextContent(text: 'evidence shot failed: $error'));
+      }
+    }
+    final failed = result.isError == true;
+    final failure = _expectFailure[_key(result)];
+    _evidence.record(
+      tool,
+      args,
+      ok: !failed && failure == null,
+      message: failed
+          ? result.content
+                .whereType<TextContent>()
+                .map((c) => c.text)
+                .join('\n')
+          : failure,
+      screenshot: screenshot == null ? null : _relativeTo(dir, screenshot),
+    );
   }
 
   Future<void> _saveScreenshot(String path, String data) async {
@@ -942,7 +1203,24 @@ CallToolResult _textWithAppErrors(
   );
 }
 
+/// [CallToolResult] is an extension type, not an [Object] subtype: key side
+/// data ([Expando]) on the map behind it.
+Object _key(CallToolResult result) => result as Object;
+
 CallToolResult _fail(Object error) => CallToolResult(
   isError: true,
   content: [TextContent(text: error is StateError ? error.message : '$error')],
 );
+
+/// [path] relative to [dir] when inside it (`001_tap.png`), else as is, with
+/// `/` separators so it works as a link in the report.
+String _relativeTo(String dir, String path) {
+  final file = path.replaceAll(r'\', '/');
+  final base = dir.replaceAll(r'\', '/');
+  final prefix = base.endsWith('/') ? base : '$base/';
+  return file.startsWith(prefix) ? file.substring(prefix.length) : file;
+}
+
+/// Last segment of [path] (file or folder name).
+String _baseName(String path) =>
+    path.split(RegExp(r'[\\/]')).lastWhere((part) => part.isNotEmpty);
