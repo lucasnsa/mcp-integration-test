@@ -99,7 +99,7 @@ Pass them with `claude mcp add -e KEY=VALUE …` (or `env` in the Codex entry):
 | `MCP_IT_PORT` | `8765` | Port of the in-app server for `app_connect` and manually started apps |
 | `MCP_IT_URL` | `http://127.0.0.1:$MCP_IT_PORT` | Initial app URL (before `app_launch` / `app_connect`) |
 | `MCP_IT_ENV_FILE` | none | `KEY=VALUE` file read by `enterEnv` / `envKeys` (secrets stay out of the chat) |
-| `MCP_IT_SHOT_WIDTH` | `360` | Max width of the `shot` screenshots taken after actions |
+| `MCP_IT_SHOT_WIDTH` | `360` | Max width of the `shot` screenshots taken after actions (and of the evidence screenshots) |
 
 ## 3. Use it
 
@@ -130,10 +130,14 @@ ports. Manually started apps and `app_connect` still default to port 8765 (or
 | Test data | `envKeys` |
 | Timing | `pump`, `pumpAndSettle`, `waitFor` |
 | Assert | `expect`, `test_results`, `app_errors` |
-| Record | `recording_start`, `recording_stop`, `export_test` |
+| Record | `recording_start`, `recording_stop`, `export_test`, `session_report` |
 
 Finders: `{text | textContaining | key | type | tooltip | semanticsLabel, index, within, includeOffstage}`.
 Actions pump and wait for animations by default (never fails on endless animations).
+
+Screenshots: `screenshot` returns the image, and with `path` also saves it to that `.png`. Every action also takes
+`shot` (a `.png` path) to save a screenshot right after it in the same call, plus `shotImage: true` to return it too.
+For a whole folder of numbered screenshots and a report, see [Evidence report](#evidence-report).
 
 `expect` failures don't end the session; `app_stop` ends the test, so with
 `mode: "test"` the process exits non-zero, like a normal integration test.
@@ -177,6 +181,38 @@ export_test {name: "login_flow", imports: ["test_app.dart"], appMain: "startTest
   `--dart-define-from-file=<env file>`.
 - Finders mirror the MCP ones: `key` matches `ValueKey<String>` only; `type` and `semanticsLabel` become
   `find.byWidgetPredicate`. App errors are not drained like in the MCP session, so an exception fails the exported test.
+
+### Evidence report
+
+Pass `evidenceDir` to `recording_start` to keep the evidence of a scenario inside the project, ready to attach to a PR
+or version:
+
+```text
+recording_start {evidenceDir: "evidence/login_flow"}
+enterEnv / tap / waitFor / expect ...            → 001_enterEnv.png, 002_tap.png, 003_waitFor.png, ...
+recording_stop
+session_report {title: "Login"}                  → evidence/login_flow/report.md
+session_report {title: "Login", format: "html"}  → evidence/login_flow/report.html
+session_report {title: "Login", format: "pdf"}   → evidence/login_flow/report.pdf
+app_stop
+```
+
+- `evidenceDir` is absolute or relative to the `projectDir` of `app_launch`. When it already holds `NNN_*.png` or
+  `report.*` files, `recording_start` fails; `overwrite: true` deletes only those files.
+- Every action, wait, `expect`, `app_restart` and `screenshot` is logged, **failed calls included**, and saves a
+  screenshot named after its step: `001_tap.png`, `002_enterText.png`… The number is the row of the report. Queries
+  (`snapshot`, `find`, `getText`, `test_results`) are not logged. A `screenshot` without `path` is saved there as
+  `NNN_screenshot.png`; an explicit `shot` or `path` is used as that step's screenshot instead.
+- `session_report` writes `<evidenceDir>/report.<format>` (`md` by default, `html` or `pdf`) with the date, device and
+  duration, a pass/fail summary (expectations and app errors), the steps table, the failures, the app errors with
+  their stack and every screenshot. Markdown and HTML link the images relatively, so the report keeps working on
+  GitHub or with the folder moved; the HTML page is self-contained (inline CSS, no scripts) and the PDF embeds the
+  images, so it can be sent on its own. Call it once per format.
+- It works after `recording_stop` and after `app_stop`, which keeps the final expectation results for it.
+- `enterEnv` shows only the variable name, never the value. Screenshots show what is on screen: password fields
+  (`obscureText`) are masked, other fields are not, so type secrets only into password fields.
+- The PDF uses the standard Helvetica font: accented Latin text is kept, characters it cannot draw (emoji, other
+  scripts) are replaced with `?`. Use Markdown or HTML when that text matters.
 
 ## Local development
 

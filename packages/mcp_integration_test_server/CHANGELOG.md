@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Add `evidenceDir` and `overwrite` to `recording_start`: every logged step, failed ones included, saves a numbered screenshot (`001_tap.png`) in that folder, and a `screenshot` without `path` is saved there too.
+- Add `session_report` to write the evidence report as Markdown, a self-contained HTML page or a PDF with the screenshots embedded. `enterEnv` steps show only the variable name.
+- Depend on `pdf`.
+
 ## 0.2.0
 
 - Add `recording_start`, `recording_stop` and `export_test` to turn recorded sessions into standalone Flutter integration tests. Exported `enterEnv` steps read values through `String.fromEnvironment` instead of embedding secrets.

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Feat: Keep the evidence of a scenario in a folder: `recording_start { evidenceDir }` saves a numbered screenshot per step (`001_tap.png`, failed steps included) and the new `session_report` tool writes `report.md`, a self-contained `report.html` or a `report.pdf` with the steps, expectation results, failures, app errors and screenshots ([#6](https://github.com/lucasnsa/mcp-integration-test/issues/6)) by [@vilar95](https://github.com/vilar95)
+
 ## 0.2.0
 
 - Release all three packages as `0.2.0`; the Flutter harness and MCP server now require `mcp_integration_test_protocol` ^0.2.0.
