@@ -191,28 +191,28 @@ or version:
 recording_start {evidenceDir: "evidence/login_flow"}
 enterEnv / tap / waitFor / expect ...            → 001_enterEnv.png, 002_tap.png, 003_waitFor.png, ...
 recording_stop
-session_report {title: "Login"}                  → evidence/login_flow/report.md
-session_report {title: "Login", format: "html"}  → evidence/login_flow/report.html
-session_report {title: "Login", format: "pdf"}   → evidence/login_flow/report.pdf
+session_report {title: "Login with an invalid password"}
+  → evidence/login_flow/test_report_login_with_an_invalid_password_2026-12-01.pdf
 app_stop
 ```
 
 - `evidenceDir` is absolute or relative to the `projectDir` of `app_launch`. When it already holds `NNN_*.png` or
-  `report.*` files, `recording_start` fails; `overwrite: true` deletes only those files.
+  `test_report_*.pdf` files, `recording_start` fails; `overwrite: true` deletes only those files.
 - Every action, wait, `expect`, `app_restart` and `screenshot` is logged, **failed calls included**, and saves a
   screenshot named after its step: `001_tap.png`, `002_enterText.png`… The number is the row of the report. Queries
   (`snapshot`, `find`, `getText`, `test_results`) are not logged. A `screenshot` without `path` is saved there as
   `NNN_screenshot.png`; an explicit `shot` or `path` is used as that step's screenshot instead.
-- `session_report` writes `<evidenceDir>/report.<format>` (`md` by default, `html` or `pdf`) with the date, device and
-  duration, a pass/fail summary (expectations and app errors), the steps table, the failures, the app errors with
-  their stack and every screenshot. Markdown and HTML link the images relatively, so the report keeps working on
-  GitHub or with the folder moved; the HTML page is self-contained (inline CSS, no scripts) and the PDF embeds the
-  images, so it can be sent on its own. Call it once per format.
+- `session_report` writes a PDF to the evidence folder named `test_report_<title>_<YYYY-MM-DD>.pdf`: `title` says what
+  the scenario tests and is turned into a file name without accents (default: the folder name), the date is the day
+  the session started. The first page has the title, the PASSED/FAILED status, date, device and duration, the totals
+  (steps, failed steps, expectations, app errors, screenshots), the steps table, the failures and the app errors with
+  their stack; then one page per screenshot with its step and status. Every page has the title, the status and
+  "Page X of Y". The images are embedded, so the file can be sent on its own.
 - It works after `recording_stop` and after `app_stop`, which keeps the final expectation results for it.
 - `enterEnv` shows only the variable name, never the value. Screenshots show what is on screen: password fields
   (`obscureText`) are masked, other fields are not, so type secrets only into password fields.
 - The PDF uses the standard Helvetica font: accented Latin text is kept, characters it cannot draw (emoji, other
-  scripts) are replaced with `?`. Use Markdown or HTML when that text matters.
+  scripts) are replaced with `?`.
 
 ## Local development
 

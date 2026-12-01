@@ -34,7 +34,7 @@ Tools cover app lifecycle, widget inspection, gestures, text input,
 screenshots, assertions, collected app errors, recording a session
 as a regular `integration_test` file (`recording_start`, `recording_stop`,
 `export_test`), and an evidence folder with numbered screenshots and a
-Markdown, HTML or PDF report (`recording_start { evidenceDir }`,
+PDF report (`recording_start { evidenceDir }`,
 `session_report`). This server depends only
 on Dart packages; Flutter is invoked as an external process.
 

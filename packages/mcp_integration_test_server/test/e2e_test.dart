@@ -203,52 +203,28 @@ void main() {
       allOf(containsPair('passed', 1), containsPair('failed', 1)),
     );
 
-    // The evidence folder gets a report per format, after app_stop too.
-    final markdown =
+    // The evidence folder gets a PDF report, after app_stop too.
+    final report =
         await call('session_report', {'title': 'E2E session'}) as Map;
     expect(
-      markdown,
+      report,
       allOf(
-        containsPair('path', '$evidenceDir/report.md'),
+        containsPair(
+          'path',
+          matches(
+            RegExp(
+              '${RegExp.escape(evidenceDir)}/'
+              r'test_report_e2e_session_\d{4}-\d{2}-\d{2}\.pdf$',
+            ),
+          ),
+        ),
         containsPair('steps', 6),
         containsPair('screenshots', 6),
         containsPair('passed', 1),
         containsPair('failed', 1),
       ),
     );
-    final md = await File('$evidenceDir/report.md').readAsString();
-    expect(
-      md,
-      allOf([
-        startsWith('# E2E session'),
-        contains('**❌ FAILED**'),
-        contains(
-          '| 001 | enterEnv | key: "username", name: "E2E_SECRET" | ✅ |',
-        ),
-        contains('| 003 | tap | key: "login" | ✅ |'),
-        contains('| 005 | expect | text: "Login" | ❌ |'),
-        contains('| 006 | app_restart |  | ✅ |'),
-        contains('![001](001_enterEnv.png)'),
-        contains('![006](006_app_restart.png)'),
-        contains('## Failures'),
-      ]),
-    );
-    expect(md, isNot(contains(secret)));
-
-    await call('session_report', {'title': 'E2E session', 'format': 'html'});
-    final html = await File('$evidenceDir/report.html').readAsString();
-    expect(
-      html,
-      allOf([
-        contains('<img src="001_enterEnv.png"'),
-        contains('<img src="006_app_restart.png"'),
-        contains('❌ FAILED'),
-      ]),
-    );
-    expect(html, isNot(contains(secret)));
-
-    await call('session_report', {'title': 'E2E session', 'format': 'pdf'});
-    final pdf = await File('$evidenceDir/report.pdf').readAsBytes();
+    final pdf = await File(report['path'] as String).readAsBytes();
     expect(latin1.decode(pdf.take(5).toList()), '%PDF-');
     // Re-encoded into the PDF, so compare pages and images, not byte sizes.
     final pdfText = latin1.decode(pdf);

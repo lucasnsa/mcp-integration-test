@@ -573,20 +573,17 @@ final class IntegrationTestMcpServer extends MCPServer with ToolsSupport {
     _tool(
       'session_report',
       'Write the evidence report of the recording_start { evidenceDir } '
-          'session to <evidenceDir>/report.<format>: steps with status, '
+          'session as a PDF in the evidence folder, named '
+          'test_report_<title>_<YYYY-MM-DD>.pdf: steps with status, '
           'expectation results, failures, app errors and the numbered '
-          'screenshots (relative links; embedded in the PDF). enterEnv shows '
-          'only the variable name. Works after recording_stop and app_stop; '
-          'call it once per format.',
+          'screenshots embedded, so the file can be sent on its own. enterEnv '
+          'shows only the variable name. Works after recording_stop and app_stop.',
       {
         'title': Schema.string(
-          description: 'Report title (default: the evidence folder name)',
-        ),
-        'format': UntitledSingleSelectEnumSchema(
-          values: [for (final format in ReportFormat.values) format.name],
           description:
-              '"md" (default, Markdown), "html" (single self-contained '
-              'page) or "pdf" (screenshots embedded)',
+              'What the scenario tests, e.g. "Login with an invalid password": the '
+              'PDF title and, without accents, its file name (default: the '
+              'evidence folder name)',
         ),
       },
       _sessionReport,
@@ -636,7 +633,9 @@ final class IntegrationTestMcpServer extends MCPServer with ToolsSupport {
     if (!await folder.exists()) {
       return const [];
     }
-    final evidence = RegExp(r'^(\d{3}_.+\.png|report\.(md|html|pdf))$');
+    final evidence = RegExp(
+      r'^(\d{3}_.+\.png|test_report_.*\d{4}-\d{2}-\d{2}\.pdf)$',
+    );
     return [
       await for (final entity in folder.list())
         if (entity is File && evidence.hasMatch(_baseName(entity.path))) entity,
@@ -651,9 +650,6 @@ final class IntegrationTestMcpServer extends MCPServer with ToolsSupport {
         'the app, then session_report.',
       );
     }
-    final format = ReportFormat.values.byName(
-      args['format'] as String? ?? ReportFormat.md.name,
-    );
     final expectations = await _currentExpectations();
     final report = buildSessionReport(
       _evidence.steps,
@@ -676,30 +672,24 @@ final class IntegrationTestMcpServer extends MCPServer with ToolsSupport {
       ),
     );
 
-    final file = File('$dir/${format.fileName}');
+    final file = File(
+      '$dir/${reportFileName(report.title, _evidence.startedAt ?? DateTime.now())}',
+    );
     await file.parent.create(recursive: true);
-    switch (format) {
-      case ReportFormat.md:
-        await file.writeAsString(renderMarkdown(report));
-      case ReportFormat.html:
-        await file.writeAsString(renderHtml(report));
-      case ReportFormat.pdf:
-        // The pdf package prints font warnings; stdout is the MCP channel.
-        final bytes = await runZoned(
-          () => renderPdf(
-            report,
-            readShot: (shot) =>
-                File(File(shot).isAbsolute ? shot : '$dir/$shot').readAsBytes(),
-          ),
-          zoneSpecification: ZoneSpecification(
-            print: (_, _, _, line) => stderr.writeln(line),
-          ),
-        );
-        await file.writeAsBytes(bytes);
-    }
+    // The pdf package prints font warnings; stdout is the MCP channel.
+    final bytes = await runZoned(
+      () => renderPdf(
+        report,
+        readShot: (shot) =>
+            File(File(shot).isAbsolute ? shot : '$dir/$shot').readAsBytes(),
+      ),
+      zoneSpecification: ZoneSpecification(
+        print: (_, _, _, line) => stderr.writeln(line),
+      ),
+    );
+    await file.writeAsBytes(bytes);
     return _text({
       'path': file.path,
-      'format': format.name,
       'steps': report.rows.length,
       'screenshots': report.shots.length,
       'passed': report.passed,

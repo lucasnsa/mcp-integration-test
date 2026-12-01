@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Feat: Keep the evidence of a scenario in a folder: `recording_start { evidenceDir }` saves a numbered screenshot per step (`001_tap.png`, failed steps included) and the new `session_report` tool writes `report.md`, a self-contained `report.html` or a `report.pdf` with the steps, expectation results, failures, app errors and screenshots ([#6](https://github.com/lucasnsa/mcp-integration-test/issues/6)) by [@vilar95](https://github.com/vilar95)
+- Feat: Keep the evidence of a scenario in a folder: `recording_start { evidenceDir }` saves a numbered screenshot per step (`001_tap.png`, failed steps included) and the new `session_report` tool writes a PDF named `test_report_<what is tested>_<date>.pdf` with a summary page (status, totals, steps table, failures, app errors) and one page per screenshot ([#6](https://github.com/lucasnsa/mcp-integration-test/issues/6)) by [@vilar95](https://github.com/vilar95)
 - Fix: The example app builds for Android again with AGP 9: apply the Kotlin Android plugin the `kotlin {}` block needs, and allow the duplicated espresso namespace that `integration_test` pulls in by [@vilar95](https://github.com/vilar95)
 
 ## 0.2.0

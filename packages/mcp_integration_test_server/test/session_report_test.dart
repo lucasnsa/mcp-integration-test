@@ -152,113 +152,27 @@ void main() {
     });
   });
 
-  group('renderMarkdown', () {
-    test('writes the summary, steps, failures and relative images', () {
-      final md = renderMarkdown(buildSessionReport(_steps(), _summary()));
+  group('reportFileName', () {
+    final day = DateTime(2026, 12, 1, 15, 30);
 
+    test('names the file after what is tested and the day', () {
       expect(
-        md,
-        allOf([
-          startsWith('# Login\n'),
-          contains('| Duration | 1m 05s |'),
-          contains('| Device | flutter-tester |'),
-          contains('**❌ FAILED**'),
-          contains('- Expectations: 2 passed, 1 failed'),
-          contains(
-            '| 002 | tap | key: "login" | ✅ | [002_tap.png](002_tap.png) |',
-          ),
-          contains('| 003 | expect | text: "Login" | ❌ |'),
-          contains('## Failures\n\n- #003 expect: $_failure'),
-          contains('### 001 · enterEnv key: "password", name: "E2E_PASSWORD"'),
-          contains('![002](002_tap.png)'),
-        ]),
+        reportFileName('Login com senha inválida', day),
+        'test_report_login_com_senha_invalida_2026-12-01.pdf',
       );
-      expect(md, isNot(contains('## App errors')));
-    });
-
-    test('escapes pipes, line breaks and HTML in cells', () {
-      final session = EvidenceSession()
-        ..start('/tmp/evidence')
-        ..record('enterText', {
-          'finder': {'key': 'note'},
-          'text': 'a|b\n<script>',
-        }, ok: true);
-      final md = renderMarkdown(
-        buildSessionReport(session.steps, _summary(failures: const [])),
-      );
-
-      expect(md, contains(r'text: "a\|b<br>&lt;script&gt;"'));
-      expect(md, isNot(contains('<script>')));
-      expect(md, contains('**✅ PASSED**'));
-      expect(md, isNot(contains('## Screenshots')));
-    });
-
-    test('wraps link targets that contain spaces', () {
-      final session = EvidenceSession()
-        ..start('/tmp/evidence')
-        ..record('tap', const {}, ok: true, screenshot: '/my shots/a.png');
-      final md = renderMarkdown(
-        buildSessionReport(session.steps, _summary(failures: const [])),
-      );
-
-      expect(md, contains('![001](</my shots/a.png>)'));
-    });
-
-    test('says when nothing was recorded', () {
-      final md = renderMarkdown(
-        buildSessionReport(const [], _summary(failures: const [])),
-      );
-
-      expect(md, contains('_No steps recorded._'));
-      expect(md, isNot(contains('## Failures')));
-    });
-  });
-
-  group('renderHtml', () {
-    test('escapes text from the app and links images relatively', () {
-      final session = EvidenceSession()..start('/tmp/evidence');
-      session.record(
-        'expect',
-        {
-          'finder': {'text': '<script>alert(1)</script>'},
-        },
-        ok: false,
-        message: '<img src=x onerror=alert(1)>',
-        screenshot: session.nextShotName('expect'),
-      );
-      final html = renderHtml(
-        buildSessionReport(
-          session.steps,
-          _summary(
-            title: 'Login <b>',
-            failures: const [],
-            appErrors: const [
-              ReportAppError(
-                kind: 'exception',
-                summary: 'boom',
-                stack: ['<frame>'],
-              ),
-            ],
-          ),
-        ),
-      );
-
-      expect(html, isNot(contains('<script>')));
-      expect(html, isNot(contains('<img src=x')));
-      expect(html, isNot(contains('<b>')));
       expect(
-        html,
-        allOf([
-          startsWith('<!doctype html>'),
-          contains('<title>Login &lt;b&gt;</title>'),
-          contains('&lt;script&gt;'),
-          contains('<img src="001_expect.png"'),
-          contains('<a href="001_expect.png">001_expect.png</a>'),
-          contains('<details><summary>Stack</summary><pre>&lt;frame&gt;'),
-          contains('❌ FAILED'),
-        ]),
+        reportFileName('Issue #6 - emulador / Ação', day),
+        'test_report_issue_6_emulador_acao_2026-12-01.pdf',
       );
-      expect(html, isNot(contains('http')), reason: 'no external resources');
+    });
+
+    test('keeps only the prefix and the day for a title without letters', () {
+      expect(reportFileName('🚀 ---', day), 'test_report_2026-12-01.pdf');
+    });
+
+    test('shortens long titles', () {
+      final name = reportFileName('a' * 100, day);
+      expect(name, 'test_report_${'a' * 60}_2026-12-01.pdf');
     });
   });
 

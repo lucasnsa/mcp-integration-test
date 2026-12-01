@@ -6,15 +6,6 @@ import 'package:pdf/widgets.dart' as pw;
 
 import 'evidence_session.dart';
 
-/// Output format of `session_report`, written as `report.<name>`.
-enum ReportFormat {
-  md,
-  html,
-  pdf;
-
-  String get fileName => 'report.$name';
-}
-
 /// An error raised inside the app (from the in-app `results` / `errors`).
 final class ReportAppError {
   const ReportAppError({
@@ -99,7 +90,7 @@ final class ReportRow {
   String get label => target.isEmpty ? tool : '$tool $target';
 }
 
-/// What every format renders: the same rows and sections in the same order.
+/// What the PDF draws: rows and sections in report order.
 final class SessionReport {
   const SessionReport({
     required this.title,
@@ -143,8 +134,7 @@ final class SessionReport {
   ];
 }
 
-/// Builds the report model shared by [renderMarkdown], [renderHtml] and
-/// [renderPdf].
+/// Builds the report model that [renderPdf] draws.
 SessionReport buildSessionReport(
   List<EvidenceStep> steps,
   ReportSummary summary,
@@ -204,241 +194,69 @@ String _describeFinder(Map<Object?, Object?> finder) => [
 String _describeValue(Object? value) =>
     value is String ? '"$value"' : jsonEncode(value);
 
-// --- Markdown ---------------------------------------------------------------
-
-/// GitHub-flavored Markdown with relative screenshot links.
-String renderMarkdown(SessionReport report) {
-  final out = StringBuffer()
-    ..writeln('# ${_mdText(report.title)}')
-    ..writeln()
-    ..writeln('| | |')
-    ..writeln('|---|---|');
-  for (final (name, value) in _metadata(report)) {
-    out.writeln('| $name | ${_mdCell(value)} |');
-  }
-  out
-    ..writeln()
-    ..writeln('## Summary')
-    ..writeln()
-    ..writeln(report.ok ? '**✅ PASSED**' : '**❌ FAILED**')
-    ..writeln();
-  for (final line in _summaryLines(report)) {
-    out.writeln('- $line');
-  }
-
-  out
-    ..writeln()
-    ..writeln('## Steps')
-    ..writeln();
-  if (report.rows.isEmpty) {
-    out.writeln('_No steps recorded._');
-  } else {
-    out
-      ..writeln('| # | Step | Target | Status | Screenshot |')
-      ..writeln('|---|---|---|---|---|');
-    for (final row in report.rows) {
-      final shot = switch (row.screenshot) {
-        final file? => '[${_mdCell(_fileName(file))}](${_mdTarget(file)})',
-        null => '',
-      };
-      out.writeln(
-        '| ${row.number} | ${row.tool} | ${_mdCell(row.target)} | '
-        '${row.ok ? '✅' : '❌'} | $shot |',
-      );
-    }
-  }
-
-  if (report.failures.isNotEmpty) {
-    out
-      ..writeln()
-      ..writeln('## Failures')
-      ..writeln();
-    for (final failure in report.failures) {
-      out.writeln('- ${_mdCell(failure)}');
-    }
-  }
-
-  if (report.appErrors.isNotEmpty) {
-    out
-      ..writeln()
-      ..writeln('## App errors')
-      ..writeln();
-    for (final error in report.appErrors) {
-      out.writeln('- ${_mdCell(_appErrorLine(error))}');
-      if (error.stack.isNotEmpty) {
-        out
-          ..writeln()
-          ..writeln('  ```')
-          ..writeAll(error.stack.map((line) => '  $line\n'))
-          ..writeln('  ```');
-      }
-    }
-  }
-
-  if (report.shots.isNotEmpty) {
-    out
-      ..writeln()
-      ..writeln('## Screenshots');
-    for (final row in report.shots) {
-      out
-        ..writeln()
-        ..writeln('### ${row.number} · ${_mdCell(row.label)}')
-        ..writeln()
-        ..writeln('![${row.number}](${_mdTarget(row.screenshot!)})');
-    }
-  }
-  return out.toString();
-}
-
-/// Text that cannot break a table row nor inject raw HTML.
-String _mdCell(String text) =>
-    _mdText(text).replaceAll('|', r'\|').replaceAll(RegExp(r'\r?\n'), '<br>');
-
-String _mdText(String text) =>
-    text.replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-
-/// Link target; angle brackets keep paths with spaces or parentheses intact.
-String _mdTarget(String path) => RegExp(r'[\s()<>]').hasMatch(path)
-    ? '<${path.replaceAll('>', '%3E')}>'
-    : path;
-
-// --- HTML -------------------------------------------------------------------
-
-const _html = HtmlEscape();
-const _attr = HtmlEscape(HtmlEscapeMode.attribute);
-
-/// A single self-contained page: inline CSS, no scripts, relative images.
-String renderHtml(SessionReport report) {
-  final title = _html.convert(report.title);
-  final out = StringBuffer()
-    ..writeln('<!doctype html>')
-    ..writeln('<html lang="en">')
-    ..writeln('<head>')
-    ..writeln('<meta charset="utf-8">')
-    ..writeln(
-      '<meta name="viewport" content="width=device-width, initial-scale=1">',
-    )
-    ..writeln('<title>$title</title>')
-    ..writeln('<style>$_css</style>')
-    ..writeln('</head>')
-    ..writeln('<body>')
-    ..writeln('<h1>$title</h1>')
-    ..writeln('<table class="meta">');
-  for (final (name, value) in _metadata(report)) {
-    out.writeln('<tr><th>$name</th><td>${_html.convert(value)}</td></tr>');
-  }
-  out
-    ..writeln('</table>')
-    ..writeln('<h2>Summary</h2>')
-    ..writeln(
-      report.ok
-          ? '<p class="status pass">✅ PASSED</p>'
-          : '<p class="status fail">❌ FAILED</p>',
-    )
-    ..writeln('<ul>');
-  for (final line in _summaryLines(report)) {
-    out.writeln('<li>${_html.convert(line)}</li>');
-  }
-  out
-    ..writeln('</ul>')
-    ..writeln('<h2>Steps</h2>');
-  if (report.rows.isEmpty) {
-    out.writeln('<p><em>No steps recorded.</em></p>');
-  } else {
-    out
-      ..writeln('<table class="steps">')
-      ..writeln(
-        '<tr><th>#</th><th>Step</th><th>Target</th><th>Status</th>'
-        '<th>Screenshot</th></tr>',
-      );
-    for (final row in report.rows) {
-      final shot = switch (row.screenshot) {
-        final file? =>
-          '<a href="${_attr.convert(file)}">'
-              '${_html.convert(_fileName(file))}</a>',
-        null => '',
-      };
-      out.writeln(
-        '<tr class="${row.ok ? 'pass' : 'fail'}">'
-        '<td>${row.number}</td>'
-        '<td>${_html.convert(row.tool)}</td>'
-        '<td>${_html.convert(row.target)}</td>'
-        '<td>${row.ok ? '✅' : '❌'}</td>'
-        '<td>$shot</td></tr>',
-      );
-    }
-    out.writeln('</table>');
-  }
-
-  if (report.failures.isNotEmpty) {
-    out
-      ..writeln('<h2>Failures</h2>')
-      ..writeln('<ul>');
-    for (final failure in report.failures) {
-      out.writeln('<li>${_html.convert(failure)}</li>');
-    }
-    out.writeln('</ul>');
-  }
-
-  if (report.appErrors.isNotEmpty) {
-    out
-      ..writeln('<h2>App errors</h2>')
-      ..writeln('<ul>');
-    for (final error in report.appErrors) {
-      out.write('<li>${_html.convert(_appErrorLine(error))}');
-      if (error.stack.isNotEmpty) {
-        out.write(
-          '<details><summary>Stack</summary>'
-          '<pre>${_html.convert(error.stack.join('\n'))}</pre></details>',
-        );
-      }
-      out.writeln('</li>');
-    }
-    out.writeln('</ul>');
-  }
-
-  if (report.shots.isNotEmpty) {
-    out.writeln('<h2>Screenshots</h2>');
-    for (final row in report.shots) {
-      out
-        ..writeln('<figure>')
-        ..writeln(
-          '<figcaption>${row.number} · ${_html.convert(row.label)}'
-          '</figcaption>',
-        )
-        ..writeln(
-          '<img src="${_attr.convert(row.screenshot!)}" '
-          'alt="${_attr.convert('${row.number} ${row.label}')}">',
-        )
-        ..writeln('</figure>');
-    }
-  }
-  out
-    ..writeln('</body>')
-    ..writeln('</html>');
-  return out.toString();
-}
-
-const _css =
-    'body{font-family:system-ui,sans-serif;margin:2rem auto;max-width:60rem;'
-    'padding:0 1rem;color:#1f2328;background:#fff}'
-    'table{border-collapse:collapse;margin:1rem 0}'
-    'th,td{border:1px solid #d0d7de;padding:.3rem .6rem;text-align:left;'
-    'vertical-align:top}'
-    'tr.fail td{background:#ffebe9}'
-    '.status{font-weight:bold;font-size:1.2rem}'
-    '.pass{color:#1a7f37}.fail{color:#cf222e}'
-    'pre{overflow-x:auto;background:#f6f8fa;padding:.5rem}'
-    'figure{margin:1.5rem 0}figcaption{font-weight:bold;margin-bottom:.5rem}'
-    'img{max-width:100%;max-height:80vh;border:1px solid #d0d7de}';
-
-// --- PDF --------------------------------------------------------------------
-
 /// Reads a screenshot referenced by a row (relative to the session folder).
 typedef ShotReader = Future<List<int>> Function(String file);
 
-/// A PDF with the summary, the steps table and one page per screenshot; the
-/// images are embedded, so the file can be sent on its own.
+/// File name of the report: `test_report_`, what the scenario tests and the
+/// date, e.g. `Login with an invalid password` on 2026-12-01 →
+/// `test_report_login_with_an_invalid_password_2026-12-01.pdf`. Accents are
+/// dropped (`Ação` → `acao`) and anything else that is not a letter or digit
+/// becomes `_`.
+String reportFileName(String title, DateTime date) {
+  final buffer = StringBuffer();
+  for (final char in title.toLowerCase().split('')) {
+    buffer.write(_unaccented[char] ?? char);
+  }
+  var slug = buffer
+      .toString()
+      .replaceAll(RegExp('[^a-z0-9]+'), '_')
+      .replaceAll(RegExp(r'^_+|_+$'), '');
+  if (slug.length > 60) {
+    slug = slug.substring(0, 60).replaceAll(RegExp(r'_+$'), '');
+  }
+  return [
+        'test_report',
+        if (slug.isNotEmpty) slug,
+        _formatDay(date),
+      ].join('_') +
+      '.pdf';
+}
+
+const _unaccented = {
+  'à': 'a', 'á': 'a', 'â': 'a', 'ã': 'a', 'ä': 'a', 'å': 'a', //
+  'ç': 'c',
+  'è': 'e', 'é': 'e', 'ê': 'e', 'ë': 'e',
+  'ì': 'i', 'í': 'i', 'î': 'i', 'ï': 'i',
+  'ñ': 'n',
+  'ò': 'o', 'ó': 'o', 'ô': 'o', 'õ': 'o', 'ö': 'o',
+  'ù': 'u', 'ú': 'u', 'û': 'u', 'ü': 'u',
+  'ý': 'y', 'ÿ': 'y',
+};
+
+// mit brand palette: Graphite for the dark band and text, Mint as the accent
+// on dark, Emerald as the brand/pass color on light, Paper as the page
+// background and Fail only for errors.
+const _graphite = PdfColor.fromInt(0xff15171c);
+const _mint = PdfColor.fromInt(0xff34d399);
+const _emerald = PdfColor.fromInt(0xff047857);
+const _paper = PdfColor.fromInt(0xfff6f6f3);
+const _fail = PdfColor.fromInt(0xffe5484d);
+const _ink = _graphite;
+const _muted = PdfColor.fromInt(0xff5c616b);
+const _onDarkMuted = PdfColor.fromInt(0xff9ba1a6);
+const _line = PdfColor.fromInt(0xffe2e2dc);
+const _card = PdfColor.fromInt(0xffffffff);
+const _pass = _emerald;
+const _passBg = PdfColor.fromInt(0xffd6f5e7);
+const _failBg = PdfColor.fromInt(0xfffcebeb);
+
+/// Page body height left for a screenshot under its caption (A4, 36pt margins,
+/// running header and footer).
+const _shotHeight = 560.0;
+
+/// A PDF with a cover summary, the steps table, failures, app errors and one
+/// page per screenshot; the images are embedded, so the file can be sent on
+/// its own. Every page carries the title, the status and "Page X of Y".
 ///
 /// Uses the standard Helvetica font, which covers Latin-1 (accents included);
 /// characters outside it are replaced, so app text never breaks the file.
@@ -446,121 +264,465 @@ Future<Uint8List> renderPdf(
   SessionReport report, {
   required ShotReader readShot,
 }) async {
-  const pass = PdfColor.fromInt(0xff1a7f37);
-  const fail = PdfColor.fromInt(0xffcf222e);
+  final images = <String, pw.ImageProvider>{};
+  final unreadable = <String, Object>{};
+  for (final row in report.shots) {
+    final file = row.screenshot!;
+    try {
+      final bytes = await readShot(file);
+      images[file] = pw.MemoryImage(
+        bytes is Uint8List ? bytes : Uint8List.fromList(bytes),
+      );
+    } catch (error) {
+      unreadable[file] = error;
+    }
+  }
+
+  final title = _pdfText(report.title);
   final doc = pw.Document(
-    title: _pdfText(report.title),
+    title: title,
+    subject: 'Integration test evidence report',
     creator: 'mcp_integration_test_server',
   );
-
   doc.addPage(
     pw.MultiPage(
-      pageFormat: PdfPageFormat.a4,
-      margin: const pw.EdgeInsets.all(32),
-      build: (context) => [
-        pw.Header(level: 0, text: _pdfText(report.title)),
-        for (final (name, value) in _metadata(report))
-          pw.Text('$name: ${_pdfText(value)}'),
-        pw.Header(level: 1, text: 'Summary'),
-        pw.Text(
-          report.ok ? 'PASSED' : 'FAILED',
-          style: pw.TextStyle(
-            fontWeight: pw.FontWeight.bold,
-            fontSize: 16,
-            color: report.ok ? pass : fail,
-          ),
+      pageTheme: pw.PageTheme(
+        pageFormat: PdfPageFormat.a4,
+        margin: const pw.EdgeInsets.fromLTRB(36, 28, 36, 28),
+        theme: pw.ThemeData.withFont(
+          base: pw.Font.helvetica(),
+          bold: pw.Font.helveticaBold(),
+          italic: pw.Font.helveticaOblique(),
+          boldItalic: pw.Font.helveticaBoldOblique(),
+        ).copyWith(defaultTextStyle: const pw.TextStyle(color: _ink)),
+        buildBackground: (context) => pw.FullPage(
+          ignoreMargins: true,
+          child: pw.Container(color: _paper),
         ),
-        for (final line in _summaryLines(report)) pw.Bullet(text: line),
-        pw.Header(level: 1, text: 'Steps'),
-        if (report.rows.isEmpty)
-          pw.Text('No steps recorded.')
-        else
-          pw.TableHelper.fromTextArray(
-            headers: ['#', 'Step', 'Target', 'Status', 'Screenshot'],
-            data: [
-              for (final row in report.rows)
-                [
-                  row.number,
-                  row.tool,
-                  _pdfText(row.target),
-                  row.ok ? 'PASS' : 'FAIL',
-                  _pdfText(_fileName(row.screenshot ?? '')),
-                ],
-            ],
-            cellStyle: const pw.TextStyle(fontSize: 8),
-            headerStyle: pw.TextStyle(
-              fontSize: 8,
-              fontWeight: pw.FontWeight.bold,
-            ),
-            columnWidths: const {
-              0: pw.FixedColumnWidth(28),
-              1: pw.FixedColumnWidth(70),
-              2: pw.FlexColumnWidth(),
-              3: pw.FixedColumnWidth(36),
-              4: pw.FixedColumnWidth(100),
-            },
-            cellDecoration: (column, data, row) => column == 3
-                ? pw.BoxDecoration(
-                    color: data == 'PASS'
-                        ? const PdfColor.fromInt(0xffdafbe1)
-                        : const PdfColor.fromInt(0xffffebe9),
-                  )
-                : const pw.BoxDecoration(),
-          ),
+      ),
+      header: (context) => context.pageNumber == 1
+          ? pw.SizedBox()
+          : _runningHeader(title, report.ok),
+      footer: (context) => _footer(context, report),
+      build: (context) => [
+        _cover(report, title),
+        pw.SizedBox(height: 18),
+        _kpis(report),
+        pw.SizedBox(height: 22),
+        _sectionTitle('Steps'),
+        _stepsTable(report),
         if (report.failures.isNotEmpty) ...[
-          pw.Header(level: 1, text: 'Failures'),
-          for (final failure in report.failures)
-            pw.Bullet(text: _pdfText(failure)),
+          pw.SizedBox(height: 18),
+          _sectionTitle('Failures'),
+          for (final failure in report.failures) _callout(_pdfText(failure)),
         ],
         if (report.appErrors.isNotEmpty) ...[
-          pw.Header(level: 1, text: 'App errors'),
-          for (final error in report.appErrors) ...[
-            pw.Bullet(text: _pdfText(_appErrorLine(error))),
-            if (error.stack.isNotEmpty)
-              pw.Padding(
-                padding: const pw.EdgeInsets.only(left: 16, bottom: 6),
-                child: pw.Text(
-                  _pdfText(error.stack.take(15).join('\n')),
-                  style: const pw.TextStyle(fontSize: 7),
-                ),
-              ),
-          ],
+          pw.SizedBox(height: 18),
+          _sectionTitle('App errors'),
+          for (final error in report.appErrors) _appError(error),
+        ],
+        for (final row in report.shots) ...[
+          pw.NewPage(),
+          _shotCaption(row),
+          pw.SizedBox(height: 12),
+          _shot(row, images[row.screenshot!], unreadable[row.screenshot!]),
         ],
       ],
     ),
   );
-
-  for (final row in report.shots) {
-    final file = row.screenshot!;
-    pw.Widget body;
-    try {
-      final bytes = await readShot(file);
-      body = pw.Image(
-        pw.MemoryImage(bytes is Uint8List ? bytes : Uint8List.fromList(bytes)),
-        fit: pw.BoxFit.contain,
-      );
-    } catch (error) {
-      body = pw.Text(
-        _pdfText('Screenshot unavailable ($file): $error'),
-        style: const pw.TextStyle(color: fail),
-      );
-    }
-    doc.addPage(
-      pw.Page(
-        pageFormat: PdfPageFormat.a4,
-        margin: const pw.EdgeInsets.all(32),
-        build: (context) => pw.Column(
-          crossAxisAlignment: pw.CrossAxisAlignment.start,
-          children: [
-            pw.Header(level: 1, text: _pdfText('${row.number} · ${row.label}')),
-            pw.Expanded(child: pw.Center(child: body)),
-          ],
-        ),
-      ),
-    );
-  }
   return doc.save();
 }
+
+pw.Widget _cover(SessionReport report, String title) => pw.Container(
+  padding: const pw.EdgeInsets.fromLTRB(22, 20, 22, 20),
+  decoration: const pw.BoxDecoration(
+    color: _graphite,
+    borderRadius: pw.BorderRadius.all(pw.Radius.circular(6)),
+  ),
+  child: pw.Column(
+    crossAxisAlignment: pw.CrossAxisAlignment.start,
+    children: [
+      pw.Row(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.Expanded(
+            child: pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: [
+                pw.Text(
+                  'MIT  ·  INTEGRATION TEST EVIDENCE REPORT',
+                  style: pw.TextStyle(
+                    fontSize: 8,
+                    letterSpacing: 1.2,
+                    fontWeight: pw.FontWeight.bold,
+                    color: _mint,
+                  ),
+                ),
+                pw.SizedBox(height: 6),
+                pw.Text(
+                  title,
+                  style: pw.TextStyle(
+                    fontSize: 22,
+                    fontWeight: pw.FontWeight.bold,
+                    color: PdfColors.white,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          pw.SizedBox(width: 12),
+          _statusBadge(report.ok, large: true),
+        ],
+      ),
+      pw.SizedBox(height: 16),
+      pw.Row(
+        children: [
+          for (final (name, value) in _metadata(report))
+            pw.Expanded(
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.Text(
+                    name.toUpperCase(),
+                    style: const pw.TextStyle(
+                      fontSize: 7,
+                      letterSpacing: 0.8,
+                      color: _onDarkMuted,
+                    ),
+                  ),
+                  pw.SizedBox(height: 3),
+                  pw.Text(
+                    _pdfText(value),
+                    style: const pw.TextStyle(
+                      fontSize: 10,
+                      color: PdfColors.white,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    ],
+  ),
+);
+
+pw.Widget _kpis(SessionReport report) {
+  pw.Widget tile(
+    String label,
+    String value, {
+    bool bad = false,
+    bool last = false,
+  }) => pw.Expanded(
+    child: pw.Container(
+      height: 62,
+      margin: pw.EdgeInsets.only(right: last ? 0 : 6),
+      padding: const pw.EdgeInsets.fromLTRB(12, 10, 10, 8),
+      decoration: pw.BoxDecoration(
+        color: bad ? _failBg : _card,
+        border: pw.Border(
+          left: pw.BorderSide(color: bad ? _fail : _emerald, width: 3),
+        ),
+      ),
+      child: pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.Text(
+            value,
+            style: pw.TextStyle(
+              fontSize: 18,
+              fontWeight: pw.FontWeight.bold,
+              color: bad ? _fail : _ink,
+            ),
+          ),
+          pw.SizedBox(height: 2),
+          pw.Text(label, style: const pw.TextStyle(fontSize: 8, color: _muted)),
+        ],
+      ),
+    ),
+  );
+
+  return pw.Row(
+    children: [
+      tile('Steps', '${report.rows.length}'),
+      tile(
+        'Failed steps',
+        '${report.failedSteps}',
+        bad: report.failedSteps > 0,
+      ),
+      tile('Expectations passed', '${report.passed}'),
+      tile('Expectations failed', '${report.failed}', bad: report.failed > 0),
+      tile(
+        'App errors',
+        '${report.appErrors.length}',
+        bad: report.appErrors.isNotEmpty,
+      ),
+      tile('Screenshots', '${report.shots.length}', last: true),
+    ],
+  );
+}
+
+pw.Widget _sectionTitle(String text) => pw.Container(
+  width: double.infinity,
+  margin: const pw.EdgeInsets.only(bottom: 8),
+  padding: const pw.EdgeInsets.only(bottom: 4),
+  decoration: const pw.BoxDecoration(
+    border: pw.Border(bottom: pw.BorderSide(color: _line)),
+  ),
+  child: pw.Text(
+    text,
+    style: pw.TextStyle(fontSize: 13, fontWeight: pw.FontWeight.bold),
+  ),
+);
+
+pw.Widget _stepsTable(SessionReport report) {
+  if (report.rows.isEmpty) {
+    return pw.Text(
+      'No steps recorded.',
+      style: pw.TextStyle(color: _muted, fontStyle: pw.FontStyle.italic),
+    );
+  }
+  pw.Widget cell(String text, {pw.TextStyle? style}) => pw.Padding(
+    padding: const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+    child: pw.Text(text, style: const pw.TextStyle(fontSize: 8.5).merge(style)),
+  );
+  final headerStyle = pw.TextStyle(
+    fontSize: 8,
+    fontWeight: pw.FontWeight.bold,
+    color: PdfColors.white,
+  );
+
+  return pw.Table(
+    columnWidths: const {
+      0: pw.FixedColumnWidth(30),
+      1: pw.FixedColumnWidth(86),
+      2: pw.FlexColumnWidth(),
+      3: pw.FixedColumnWidth(48),
+    },
+    border: const pw.TableBorder(
+      horizontalInside: pw.BorderSide(color: _line, width: 0.5),
+      bottom: pw.BorderSide(color: _line, width: 0.5),
+    ),
+    children: [
+      pw.TableRow(
+        repeat: true,
+        decoration: const pw.BoxDecoration(color: _graphite),
+        children: [
+          cell('#', style: headerStyle),
+          cell('STEP', style: headerStyle),
+          cell('TARGET', style: headerStyle),
+          cell('STATUS', style: headerStyle),
+        ],
+      ),
+      for (final (i, row) in report.rows.indexed)
+        pw.TableRow(
+          verticalAlignment: pw.TableCellVerticalAlignment.middle,
+          decoration: pw.BoxDecoration(
+            color: !row.ok
+                ? _failBg
+                : i.isOdd
+                ? _paper
+                : _card,
+          ),
+          children: [
+            cell(row.number, style: const pw.TextStyle(color: _muted)),
+            cell(row.tool, style: pw.TextStyle(fontWeight: pw.FontWeight.bold)),
+            cell(_pdfText(row.target)),
+            pw.Padding(
+              padding: const pw.EdgeInsets.symmetric(horizontal: 6),
+              child: pw.Align(
+                alignment: pw.Alignment.centerLeft,
+                child: _statusBadge(row.ok),
+              ),
+            ),
+          ],
+        ),
+    ],
+  );
+}
+
+/// PASS/FAIL pill. The large one sits on the Graphite cover: solid Mint or Fail.
+pw.Widget _statusBadge(bool ok, {bool large = false}) => pw.Container(
+  padding: pw.EdgeInsets.symmetric(
+    horizontal: large ? 12 : 5,
+    vertical: large ? 5 : 2,
+  ),
+  decoration: pw.BoxDecoration(
+    color: large ? (ok ? _mint : _fail) : (ok ? _passBg : _failBg),
+    borderRadius: const pw.BorderRadius.all(pw.Radius.circular(10)),
+  ),
+  child: pw.Text(
+    large ? (ok ? 'PASSED' : 'FAILED') : (ok ? 'PASS' : 'FAIL'),
+    style: pw.TextStyle(
+      fontSize: large ? 10 : 7,
+      fontWeight: pw.FontWeight.bold,
+      color: large ? (ok ? _graphite : _card) : (ok ? _pass : _fail),
+    ),
+  ),
+);
+
+pw.Widget _callout(String text) => pw.Container(
+  width: double.infinity,
+  margin: const pw.EdgeInsets.only(bottom: 6),
+  padding: const pw.EdgeInsets.fromLTRB(10, 6, 10, 6),
+  decoration: const pw.BoxDecoration(
+    color: _failBg,
+    border: pw.Border(left: pw.BorderSide(color: _fail, width: 3)),
+  ),
+  child: pw.Text(text, style: const pw.TextStyle(fontSize: 9)),
+);
+
+pw.Widget _appError(ReportAppError error) => pw.Container(
+  width: double.infinity,
+  margin: const pw.EdgeInsets.only(bottom: 8),
+  padding: const pw.EdgeInsets.all(10),
+  decoration: pw.BoxDecoration(
+    color: _card,
+    border: pw.Border.all(color: _line, width: 0.5),
+    borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
+  ),
+  child: pw.Column(
+    crossAxisAlignment: pw.CrossAxisAlignment.start,
+    children: [
+      pw.Text(
+        _pdfText(_appErrorLine(error)),
+        style: pw.TextStyle(
+          fontSize: 9,
+          fontWeight: pw.FontWeight.bold,
+          color: _fail,
+        ),
+      ),
+      if (error.stack.isNotEmpty) ...[
+        pw.SizedBox(height: 6),
+        pw.Container(
+          width: double.infinity,
+          padding: const pw.EdgeInsets.all(6),
+          color: _paper,
+          child: pw.Text(
+            _pdfText(error.stack.take(15).join('\n')),
+            style: pw.TextStyle(
+              font: pw.Font.courier(),
+              fontSize: 6.5,
+              color: _muted,
+            ),
+          ),
+        ),
+      ],
+    ],
+  ),
+);
+
+pw.Widget _shotCaption(ReportRow row) => pw.Container(
+  padding: const pw.EdgeInsets.fromLTRB(12, 10, 12, 10),
+  decoration: pw.BoxDecoration(
+    color: row.ok ? _card : _failBg,
+    border: pw.Border(
+      left: pw.BorderSide(color: row.ok ? _emerald : _fail, width: 3),
+    ),
+  ),
+  child: pw.Column(
+    crossAxisAlignment: pw.CrossAxisAlignment.start,
+    children: [
+      pw.Row(
+        children: [
+          pw.Text(
+            'STEP ${row.number}',
+            style: const pw.TextStyle(
+              fontSize: 8,
+              letterSpacing: 0.8,
+              color: _muted,
+            ),
+          ),
+          pw.Spacer(),
+          _statusBadge(row.ok),
+        ],
+      ),
+      pw.SizedBox(height: 4),
+      pw.Text(
+        _pdfText(row.label),
+        style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold),
+      ),
+      if (!row.ok && row.message != null) ...[
+        pw.SizedBox(height: 4),
+        pw.Text(
+          _pdfText(row.message!),
+          style: const pw.TextStyle(fontSize: 9, color: _fail),
+        ),
+      ],
+    ],
+  ),
+);
+
+pw.Widget _shot(ReportRow row, pw.ImageProvider? image, Object? error) {
+  if (image == null) {
+    return _callout(
+      _pdfText('Screenshot unavailable (${row.screenshot}): $error'),
+    );
+  }
+  return pw.Column(
+    children: [
+      pw.Center(
+        child: pw.Container(
+          padding: const pw.EdgeInsets.all(4),
+          decoration: pw.BoxDecoration(
+            color: _card,
+            border: pw.Border.all(color: _line, width: 0.75),
+            borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
+          ),
+          child: pw.Image(image, height: _shotHeight, fit: pw.BoxFit.contain),
+        ),
+      ),
+      pw.SizedBox(height: 6),
+      pw.Text(
+        _pdfText(_fileName(row.screenshot!)),
+        style: const pw.TextStyle(fontSize: 7.5, color: _muted),
+      ),
+    ],
+  );
+}
+
+pw.Widget _runningHeader(String title, bool ok) => pw.Container(
+  margin: const pw.EdgeInsets.only(bottom: 14),
+  padding: const pw.EdgeInsets.only(bottom: 6),
+  decoration: const pw.BoxDecoration(
+    border: pw.Border(bottom: pw.BorderSide(color: _line, width: 0.5)),
+  ),
+  child: pw.Row(
+    children: [
+      pw.Expanded(
+        child: pw.Text(
+          title,
+          style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold),
+        ),
+      ),
+      _statusBadge(ok),
+    ],
+  ),
+);
+
+pw.Widget _footer(pw.Context context, SessionReport report) => pw.Container(
+  margin: const pw.EdgeInsets.only(top: 12),
+  padding: const pw.EdgeInsets.only(top: 6),
+  decoration: const pw.BoxDecoration(
+    border: pw.Border(top: pw.BorderSide(color: _line, width: 0.5)),
+  ),
+  child: pw.Row(
+    children: [
+      pw.Text(
+        [
+          'mit  ·  mcp integration test',
+          if (report.startedAt case final start?) _formatDate(start),
+        ].join('  |  '),
+        style: const pw.TextStyle(fontSize: 7, color: _muted),
+      ),
+      pw.Spacer(),
+      pw.Text(
+        'Page ${context.pageNumber} of ${context.pagesCount}',
+        style: const pw.TextStyle(fontSize: 7, color: _muted),
+      ),
+    ],
+  ),
+);
 
 const _pdfReplacements = {
   '…': '...',
@@ -588,21 +750,12 @@ String _pdfText(String text) {
   return out.toString();
 }
 
-// --- Shared -----------------------------------------------------------------
-
 List<(String, String)> _metadata(SessionReport report) => [
   if (report.startedAt case final start?) ('Started', _formatDate(start)),
   if (report.finishedAt case final end?) ('Finished', _formatDate(end)),
   if (report.duration case final duration?)
     ('Duration', _formatDuration(duration)),
   if (report.device case final device?) ('Device', device),
-];
-
-List<String> _summaryLines(SessionReport report) => [
-  'Steps: ${report.rows.length} (${report.failedSteps} failed)',
-  'Expectations: ${report.passed} passed, ${report.failed} failed',
-  'App errors: ${report.appErrors.length}',
-  'Screenshots: ${report.shots.length}',
 ];
 
 String _appErrorLine(ReportAppError error) {
@@ -626,3 +779,7 @@ String _formatDuration(Duration duration) {
   final seconds = (duration.inSeconds % 60).toString().padLeft(2, '0');
   return minutes > 0 ? '${minutes}m ${seconds}s' : '${duration.inSeconds}s';
 }
+
+String _formatDay(DateTime date) =>
+    '${date.year}-${date.month.toString().padLeft(2, '0')}-'
+    '${date.day.toString().padLeft(2, '0')}';
