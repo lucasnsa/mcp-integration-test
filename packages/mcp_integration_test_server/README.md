@@ -31,9 +31,11 @@ Prepare the target app with the `mcp_integration_test` package, then call
 timeout above the default 600-second launch timeout (for example, 660 seconds).
 
 Tools cover app lifecycle, widget inspection, gestures, text input,
-screenshots, assertions, collected app errors, and recording a session
+screenshots, assertions, collected app errors, recording a session
 as a regular `integration_test` file (`recording_start`, `recording_stop`,
-`export_test`). This server depends only
+`export_test`), and an evidence folder with numbered screenshots and a
+PDF report (`recording_start { evidenceDir }`,
+`session_report`). This server depends only
 on Dart packages; Flutter is invoked as an external process.
 
 See the [project documentation](https://github.com/lucasnsa/mcp-integration-test)
