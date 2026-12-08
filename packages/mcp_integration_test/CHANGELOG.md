@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0
+
+- No API changes; released as `0.3.0` to keep the three packages on the same version.
+- Require `mcp_integration_test_protocol` ^0.3.0.
+
 ## 0.2.0
 
 - Add soft restart support: rebuild the widget tree and rerun the app entry point while preserving expectation counters.

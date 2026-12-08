@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0
+
+- No API changes; released as `0.3.0` to keep the three packages on the same version.
+
 ## 0.2.0
 
 - Add `CommandMethod.restart` for resetting the app through the shared protocol.

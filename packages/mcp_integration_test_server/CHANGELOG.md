@@ -5,6 +5,7 @@
 - Add `evidenceDir` and `overwrite` to `recording_start`: every logged step, failed ones included, saves a numbered screenshot (`001_tap.png`) in that folder, and a `screenshot` without `path` is saved there too.
 - Add `session_report` to write the evidence report as a PDF, `test_report_<title>_<date>.pdf`, with a summary page and one page per screenshot (embedded). `enterEnv` steps show only the variable name.
 - Depend on `pdf`.
+- Require `mcp_integration_test_protocol` ^0.3.0.
 
 ## 0.2.0
 
