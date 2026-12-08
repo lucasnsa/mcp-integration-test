@@ -2,7 +2,7 @@ name: mcp_integration_test_server
 description: >
   MCP server that launches an mcp_integration_test build of a Flutter app and
   forwards tool calls to its loopback JSON-RPC server.
-version: 0.2.0
+version: 0.3.0
 repository: https://github.com/lucasnsa/mcp-integration-test/tree/master/packages/mcp_integration_test_server
 
 environment:
@@ -13,7 +13,7 @@ dependencies:
   # Not used directly: pdf <3.13 caps archive below 4.1, and image 4.11+ calls
   # an archive 4.1 API, so a newer image does not compile with it.
   image: ">=4.1.0 <4.11.0"
-  mcp_integration_test_protocol: ^0.2.0
+  mcp_integration_test_protocol: ^0.3.0
   pdf: ^3.12.0
 
 executables:
